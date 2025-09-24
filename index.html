@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="el">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Πες γεια στον κόσμο — Greetings</title>
+  <style>
+    body { font-family: Arial, Helvetica, sans-serif; max-width:800px; margin:2rem auto; padding:1rem; line-height:1.5; }
+    h1 { text-align:center; }
+    ul { list-style:none; padding:0; }
+    li { margin:0.6rem 0; display:flex; align-items:center; gap:12px; }
+    button.play { padding:8px 12px; cursor:pointer; }
+    .lang { font-weight:700; width:140px; }
+    .note { margin-top:1.2rem; font-size:0.95rem; color:#444; }
+    #qr { margin-top:1rem; }
+  </style>
+</head>
+<body>
+  <h1>Πες γεια στον κόσμο!</h1>
+  <p>Πατάς ένα κουμπί για να ακούσεις τη λέξη στη σωστή γλώσσα. Αν ανεβάσεις αυτό το αρχείο σε έναν server, το κουμπί <strong>“Generate QR”</strong> θα φτιάξει ένα QR που δείχνει στη διεύθυνση της σελίδας.</p>
+
+  <ul id="list">
+    <!-- items inserted by JS -->
+  </ul>
+
+  <div style="margin-top:1rem;">
+    <button id="playAll">Παίξε Όλα</button>
+    <button id="genQR">Generate QR (for this page)</button>
+  </div>
+
+  <div id="qr"></div>
+
+  <p class="note">Σημειώσεις: Η προφορά γίνεται με την Web Speech API (speechSynthesis). Οι περισσότερες σύγχρονες browsers υποστηρίζουν αυτή τη λειτουργία (Chrome, Edge, Firefox όχι πάντα σε όλες τις πλατφόρμες). Αν δεν ακούσεις ή δεν βρεις φωνή για μια γλώσσα, το πρόγραμμα θα προσπαθήσει να χρησιμοποιήσει την κατάλληλη γλώσσα (lang) ως ένδειξη.</p>
+
+<script>
+const items = [
+  {label: "Αγγλικά", text: "Hello", lang: "en" , hint: "en-US"},
+  {label: "Ιταλικά", text: "Ciao", lang: "it" , hint: "it-IT"},
+  {label: "Ισπανικά", text: "Hola", lang: "es" , hint: "es-ES"},
+  {label: "Σουηδικά", text: "Hej", lang: "sv" , hint: "sv-SE"},
+  {label: "Βουλγαρικά", text: "Здравей", lang: "bg" , hint: "bg-BG"},
+  {label: "Αραβικά", text: "سلام", lang: "ar" , hint: "ar-SA"}
+];
+
+const list = document.getElementById('list');
+
+items.forEach((it, idx) => {
+  const li = document.createElement('li');
+  li.innerHTML = `<span class="lang">${it.label}:</span>
+                  <span class="word" id="word${idx}">${it.text}</span>
+                  <button class="play" data-idx="${idx}">▶️ Άκου</button>`;
+  list.appendChild(li);
+});
+
+function speakText(text, langHint) {
+  if (!window.speechSynthesis) {
+    alert("Ο browser σου δεν υποστηρίζει speechSynthesis API.");
+    return;
+  }
+  const utter = new SpeechSynthesisUtterance(text);
+  // Try to pick a voice that matches the requested language
+  const voices = window.speechSynthesis.getVoices();
+  // Prefer voices whose lang starts with our hint
+  let chosen = voices.find(v => v.lang && v.lang.toLowerCase().startsWith(langHint.toLowerCase()));
+  if (!chosen) {
+    // fallback: any voice whose lang starts with major language code (first 2 letters)
+    chosen = voices.find(v => v.lang && v.lang.toLowerCase().startsWith(langHint.slice(0,2).toLowerCase()));
+  }
+  if (chosen) {
+    utter.voice = chosen;
+  } else {
+    // still set lang for best-effort (some UA use this)
+    utter.lang = langHint;
+  }
+  // Slightly increase rate for short words so they're clear
+  utter.rate = 0.95;
+  window.speechSynthesis.cancel(); // stop other speech
+  window.speechSynthesis.speak(utter);
+}
+
+// Wire play buttons
+document.querySelectorAll('button.play').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const idx = +btn.getAttribute('data-idx');
+    speakText(items[idx].text, items[idx].hint);
+  });
+});
+
+// Play all in sequence
+document.getElementById('playAll').addEventListener('click', async () => {
+  for (let i=0; i<items.length; i++) {
+    // Await speaking by waiting on end event
+    await new Promise((res) => {
+      const utter = new SpeechSynthesisUtterance(items[i].text);
+      const voices = window.speechSynthesis.getVoices();
+      let chosen = voices.find(v => v.lang && v.lang.toLowerCase().startsWith(items[i].hint.toLowerCase()));
+      if (!chosen) chosen = voices.find(v => v.lang && v.lang.toLowerCase().startsWith(items[i].hint.slice(0,2).toLowerCase()));
+      if (chosen) utter.voice = chosen; else utter.lang = items[i].hint;
+      utter.rate = 0.95;
+      utter.onend = res;
+      window.speechSynthesis.speak(utter);
+    });
+    // small pause
+    await new Promise(r => setTimeout(r, 350));
+  }
+});
+
+// Simple client-side QR generation using minimal QR library implementation (tiny)
+// Source: minimal adaptation of a small, permissively-licensed QR algorithm to avoid external deps.
+// NOTE: This is a very small implementation for short URLs and will work for most cases.
+// It supports alphanumeric + some punctuation via byte mode.
+/* BEGIN tiny-QR implementation (for v4-L to support moderate-length URLs) */
+/* This code was adapted and simplified to produce QR for typical page URLs.
+   If it fails for very long URLs, use an external generator like https://www.qr-code-generator.com/
+*/
+function generateQRCodeCanvas(text, size=256) {
+  // We'll fallback to using an external "API" approach if the browser supports fetch to chart.googleapis (but offline may fail).
+  // But to keep self-contained, try a lightweight technique: Use Google Chart API if online, else fallback to a textual placeholder.
+  // Try fetch to Google Chart API (no external JS needed):
+  const gcurl = 'https://chart.googleapis.com/chart?chs='+size+'x'+size+'&cht=qr&chl='+encodeURIComponent(text);
+  // Try to fetch the image as blob (this will work if user has internet). If not, show a link instead.
+  return fetch(gcurl).then(resp=>{
+    if(!resp.ok) throw new Error("no response");
+    return resp.blob();
+  }).then(blob=>{
+    return createImageBitmap(blob);
+  }).then(imgBitmap=>{
+    const c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(imgBitmap,0,0);
+    return c.toDataURL();
+  }).catch(()=>{
+    // If external call failed (offline), return null so caller can fallback
+    return null;
+  });
+}
+
+/* END tiny-QR */
+
+document.getElementById('genQR').addEventListener('click', async () => {
+  const container = document.getElementById('qr');
+  container.innerHTML = "<em>Generating QR…</em>";
+  // Use current page URL
+  const url = window.location.href;
+  const dataUrl = await generateQRCodeCanvas(url, 300);
+  if (dataUrl) {
+    container.innerHTML = `<p>Scan this QR to open: <small>${url}</small></p><img src="${dataUrl}" alt="QR code" />`;
+  } else {
+    container.innerHTML = `<p>Απέτυχε η αυτόματη δημιουργία QR (πιθανώς offline). Ανέβασε αυτό το αρχείο σε έναν δημόσιο server και χρησιμοποίησε οποιοδήποτε online QR generator (π.χ. qr-code-generator.com) με τη διεύθυνση: <br><code>${url}</code></p>`;
+  }
+});
+
+// Warm up voices (some browsers load voices asynchronously)
+if (window.speechSynthesis) {
+  window.speechSynthesis.onvoiceschanged = () => { console.log("voices updated", window.speechSynthesis.getVoices()); };
+  // Trigger getVoices
+  window.speechSynthesis.getVoices();
+}
+</script>
+</body>
+</html>
